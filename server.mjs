@@ -8,6 +8,11 @@ const html = await readFile(new URL("./index.html", import.meta.url));
 const topics = new Set(["delivery", "pricing", "other"]);
 const manualReview = { status: "manual_review", topic: null, draft: null };
 
+function sendManualReview(response, reason) {
+  response.setHeader("X-Triage-Failure", reason);
+  return json(response, 200, manualReview);
+}
+
 function json(response, status, body) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(body));
@@ -30,26 +35,39 @@ async function handleTriage(request, response) {
 
   const controller = new AbortController();
   let timeout;
+  let timedOut = false;
+  let raw;
   try {
     const deadline = new Promise((_, reject) => {
       timeout = setTimeout(() => {
+        timedOut = true;
         controller.abort();
         reject(new Error("Model timeout"));
       }, 300);
     });
-    const raw = await Promise.race([classify(input.text, { signal: controller.signal }), deadline]);
-    const result = JSON.parse(raw);
-    if (!result || typeof result !== "object" || Array.isArray(result) ||
-        !topics.has(result.topic) || typeof result.draft !== "string" ||
-        !result.draft.trim()) {
-      return json(response, 200, manualReview);
-    }
-    return json(response, 200, { status: "ready", topic: result.topic, draft: result.draft });
+    raw = await Promise.race([classify(input.text, { signal: controller.signal }), deadline]);
   } catch {
-    return json(response, 200, manualReview);
+    return sendManualReview(response, timedOut ? "timeout" : "model_error");
   } finally {
     clearTimeout(timeout);
   }
+
+  let result;
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    return sendManualReview(response, "invalid_json");
+  }
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    return sendManualReview(response, "invalid_response");
+  }
+  if (!topics.has(result.topic)) {
+    return sendManualReview(response, "invalid_topic");
+  }
+  if (typeof result.draft !== "string" || !result.draft.trim()) {
+    return sendManualReview(response, "empty_draft");
+  }
+  return json(response, 200, { status: "ready", topic: result.topic, draft: result.draft });
 }
 
 export function createApp() {

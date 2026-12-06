@@ -33,6 +33,14 @@
     const topic = document.querySelector("#topic");
     const draft = document.querySelector("#draft");
     const topicNames = { delivery: "Доставка", pricing: "Стоимость", other: "Другое" };
+    const failureMessages = {
+      timeout: "AI не ответил за 300 мс.",
+      model_error: "Сервис AI вернул ошибку.",
+      invalid_json: "AI вернул ответ в неверном формате.",
+      invalid_response: "AI вернул некорректный ответ.",
+      invalid_topic: "AI указал неизвестную тему заявки.",
+      empty_draft: "AI не составил черновик ответа.",
+    };
 
     function clearAnswer() {
       answer.hidden = true;
@@ -67,7 +75,10 @@
         } else if (data.status === "invalid_input") {
           status.textContent = "Введите текст заявки.";
         } else {
-          status.textContent = "Автоматический разбор не удался. Разберите заявку вручную и составьте ответ самостоятельно.";
+          const reason = reply.headers.get("X-Triage-Failure");
+          const detail = Object.hasOwn(failureMessages, reason)
+            ? failureMessages[reason] : "Автоматический разбор не удался.";
+          status.textContent = `${detail} Разберите заявку вручную и составьте ответ самостоятельно.`;
         }
       } catch {
         status.textContent = "Автоматический разбор недоступен. Разберите заявку вручную и составьте ответ самостоятельно.";

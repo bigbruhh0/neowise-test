@@ -25,7 +25,11 @@ async function triage(body) {
     headers: { "Content-Type": "application/json" },
     body,
   });
-  return { statusCode: response.status, body: await response.json() };
+  return {
+    statusCode: response.status,
+    body: await response.json(),
+    reason: response.headers.get("X-Triage-Failure"),
+  };
 }
 
 test("valid input returns a topic and draft", async () => {
@@ -46,15 +50,22 @@ test("empty, missing, non-string and malformed input are rejected", async () => 
     assert.deepEqual(await triage(body), {
       statusCode: 400,
       body: { status: "invalid_input" },
+      reason: null,
     });
   }
 });
 
 test("model failures always require manual review without a draft", async () => {
-  for (const marker of ["[error]", "[bad-json]", "[bad-topic]", "[empty-draft]"]) {
+  for (const [marker, reason] of [
+    ["[error]", "model_error"],
+    ["[bad-json]", "invalid_json"],
+    ["[bad-topic]", "invalid_topic"],
+    ["[empty-draft]", "empty_draft"],
+  ]) {
     assert.deepEqual(await triage(JSON.stringify({ text: marker })), {
       statusCode: 200,
       body: { status: "manual_review", topic: null, draft: null },
+      reason,
     });
   }
 });
@@ -64,6 +75,7 @@ test("model timeout returns manual review within the 300 ms limit", async () => 
   assert.deepEqual(await triage(JSON.stringify({ text: "[timeout]" })), {
     statusCode: 200,
     body: { status: "manual_review", topic: null, draft: null },
+    reason: "timeout",
   });
   assert.ok(performance.now() - started < 700);
 });
@@ -83,12 +95,19 @@ test("page clears an earlier draft when manual review is needed", async () => {
     addEventListener: (_, handler) => { submit = handler; },
   };
   const responses = [
-    { status: "ready", topic: "delivery", draft: "Старый черновик" },
-    { status: "manual_review", topic: null, draft: null },
+    { data: { status: "ready", topic: "delivery", draft: "Старый черновик" }, reason: null },
+    { data: { status: "manual_review", topic: null, draft: null }, reason: "invalid_topic" },
   ];
   runInNewContext(script, {
     document: { querySelector: (key) => key === "form" ? form : elements.get(key) },
-    fetch: async () => ({ ok: true, json: async () => responses.shift() }),
+    fetch: async () => {
+      const { data, reason } = responses.shift();
+      return {
+        ok: true,
+        json: async () => data,
+        headers: { get: () => reason },
+      };
+    },
   });
 
   elements.get("#message").value = "Заявка";
@@ -100,5 +119,6 @@ test("page clears an earlier draft when manual review is needed", async () => {
   assert.equal(elements.get("#draft").textContent, "");
   assert.equal(elements.get("#topic").textContent, "");
   assert.equal(elements.get("#answer").hidden, true);
+  assert.match(elements.get("#status").textContent, /неизвестную тему/);
   assert.match(elements.get("#status").textContent, /вручную/);
 });
